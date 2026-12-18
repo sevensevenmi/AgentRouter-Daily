@@ -326,5 +326,36 @@ class AgentRouterDailyTests(unittest.TestCase):
         self.assertEqual("agentrouter", output[-1]["provider"])
 
 
+    def test_transfer_aff_quota_after_login(self):
+        session = FakeSession(
+            [
+                login_response(True),
+                FakeResponse(
+                    {
+                        "success": True,
+                        "data": {
+                            "checked_in": True,
+                            "quota": 100,
+                            "used_quota": 50,
+                            "aff_quota": 500000,
+                        },
+                    }
+                ),
+                FakeResponse({"success": True, "message": "Transfer successful"}),
+            ]
+        )
+        result = agentrouter_daily.check_account(
+            account(), session_factory=lambda: session
+        )
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["aff_transfer"]["ok"])
+        self.assertEqual(result["aff_transfer"]["transferred"], 500000)
+        self.assertEqual(len(session.calls), 3)
+        method, url, kwargs = session.calls[2]
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/api/user/aff_transfer"))
+        self.assertEqual(kwargs["json"], {"quota": 500000})
+
+
 if __name__ == "__main__":
     unittest.main()

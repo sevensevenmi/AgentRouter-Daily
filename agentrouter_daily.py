@@ -393,16 +393,48 @@ def _read_user_self(
     checked_in = data.get("checked_in")
     quota = _number(data.get("quota"))
     used_quota = _number(data.get("used_quota"))
+    aff_quota = _number(data.get("aff_quota"))
     return {
         "checked_in": checked_in if isinstance(checked_in, bool) else None,
         "quota": quota,
         "used_quota": used_quota,
+        "aff_quota": aff_quota,
+        "aff_code": str(data.get("aff_code") or ""),
         "balance_total": (
             quota + used_quota
             if quota is not None and used_quota is not None
             else None
         ),
     }, status
+
+
+def _transfer_aff_quota(
+    session: requests.Session,
+    base_url: str,
+    session_cookie: str,
+    user_id: str,
+    quota: int,
+    secrets: Sequence[str],
+) -> dict[str, Any]:
+    """把邀请奖励额度（aff_quota）划转到账户余额（/api/user/aff_transfer）。"""
+    payload, status, _ = _request_json(
+        session,
+        "POST",
+        base_url + "/api/user/aff_transfer",
+        headers={
+            **_user_headers(session_cookie, user_id),
+            "Content-Type": "application/json",
+        },
+        secrets=secrets,
+        json_body={"quota": quota},
+        send_json=True,
+    )
+    return {
+        "transferred": quota,
+        "ok": payload.get("success") is not False,
+        "http_status": status,
+        "message": _payload_message(payload),
+    }
 
 
 def _result(
@@ -489,6 +521,7 @@ def check_account(
         }
         readback_error = None
         session_received = bool(login["session_cookie"])
+        aff_transfer: Optional[dict[str, Any]] = None
 
         if session_received and login["user_id"]:
             try:
@@ -527,10 +560,31 @@ def check_account(
                     after_state["used_quota"] = user_self["used_quota"]
                 if user_self["balance_total"] is not None:
                     after_state["balance_total"] = user_self["balance_total"]
+                aff_quota = user_self.get("aff_quota")
+                if isinstance(aff_quota, (int, float)) and aff_quota > 0:
+                    try:
+                        aff_transfer = _transfer_aff_quota(
+                            session,
+                            resolved_base_url,
+                            login["session_cookie"],
+                            login["user_id"],
+                            int(aff_quota),
+                            secrets,
+                        )
+                    except APIError as exc:
+                        aff_transfer = {
+                            "transferred": 0,
+                            "ok": False,
+                            "message": "%s: %s" % (exc.result, exc.message),
+                        }
+                    if aff_transfer.get("ok"):
+                        after_state["aff_quota"] = 0
+                        if isinstance(after_state.get("quota"), (int, float)):
+                            after_state["quota"] = after_state["quota"] + int(aff_quota)
                 after_state["source"] = "login_response+user_self"
 
         if checked_in is True:
-            return _result(
+            record = _result(
                 account,
                 "CLAIMED",
                 True,
@@ -544,7 +598,10 @@ def check_account(
                 session_received=session_received,
                 readback_error=readback_error,
             )
-        return _result(
+            if aff_transfer is not None:
+                record["aff_transfer"] = aff_transfer
+            return record
+        record = _result(
             account,
             "NO_NEW_GRANT",
             True,
@@ -558,6 +615,9 @@ def check_account(
             session_received=session_received,
             readback_error=readback_error,
         )
+        if aff_transfer is not None:
+            record["aff_transfer"] = aff_transfer
+        return record
     except APIError as exc:
         return _result(
             account,
